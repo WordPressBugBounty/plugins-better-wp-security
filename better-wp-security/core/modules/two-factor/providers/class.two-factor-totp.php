@@ -28,6 +28,15 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 	 */
 	const NOTICES_META_KEY = '_two_factor_totp_notices';
 
+	/**
+	 * The user meta key for the last verified time step.
+	 *
+	 * @since 9.0.14
+	 *
+	 * @var string
+	 */
+	const LAST_TICK_META_KEY = '_two_factor_totp_last_tick';
+
 	const DEFAULT_KEY_BIT_SIZE = 160;
 	const DEFAULT_CRYPTO = 'sha1';
 	const DEFAULT_DIGIT_COUNT = 6;
@@ -298,6 +307,9 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 	/**
 	 * Validates authentication.
 	 *
+	 * @since 1.18.3
+	 * @since 9.0.14 Updated code validation.
+	 *
 	 * @param WP_User $user WP_User object of the logged-in user.
 	 *
 	 * @return bool Whether the user gave a valid code
@@ -309,11 +321,20 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 			return false;
 		}
 
-		return $this->_is_valid_authcode( $secret->get_data(), trim( $_REQUEST['authcode'] ) );
+		$tick = $this->get_authcode_tick( $secret->get_data(), trim( $_REQUEST['authcode'] ) );
+
+		if ( null === $tick || $tick <= (int) get_user_meta( $user->ID, self::LAST_TICK_META_KEY, true ) ) {
+			return false;
+		}
+
+		return false !== update_user_meta( $user->ID, self::LAST_TICK_META_KEY, $tick );
 	}
 
 	/**
 	 * Checks if a given code is valid for a given key, allowing for a certain amount of time drift
+	 *
+	 * @since 1.18.3
+	 * @since 9.0.14 Delegates to get_authcode_tick().
 	 *
 	 * @param string $key      The share secret key to use.
 	 * @param string $authcode The code to test.
@@ -321,6 +342,20 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 	 * @return bool Whether the code is valid within the time frame
 	 */
 	private function _is_valid_authcode( $key, $authcode ) {
+		return null !== $this->get_authcode_tick( $key, $authcode );
+	}
+
+	/**
+	 * Gets the time step a given code is valid for, allowing for a certain amount of time drift.
+	 *
+	 * @since 9.0.14
+	 *
+	 * @param string $key      The share secret key to use.
+	 * @param string $authcode The code to test.
+	 *
+	 * @return int|null The matching time step, or null if the code is invalid.
+	 */
+	private function get_authcode_tick( $key, $authcode ): ?int {
 		/**
 		 * Filter the maximum ticks to allow when checking valid codes.
 		 *
@@ -335,16 +370,16 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 		$ticks = range( - $max_ticks, $max_ticks );
 		usort( $ticks, array( $this, 'abssort' ) );
 
-		$time = time() / self::DEFAULT_TIME_STEP_SEC;
+		$time = (int) floor( time() / self::DEFAULT_TIME_STEP_SEC );
 
 		foreach ( $ticks as $offset ) {
-			$log_time = $time + $offset;
-			if ( hash_equals( $this->calc_totp( $key, $log_time ), $authcode ) ) {
-				return true;
+			$tick = $time + $offset;
+			if ( hash_equals( $this->calc_totp( $key, $tick ), $authcode ) ) {
+				return $tick;
 			}
 		}
 
-		return false;
+		return null;
 	}
 
 	/**
@@ -828,12 +863,27 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 	 *
 	 * Will try to encrypt it if available.
 	 *
+	 * @since 7.2.2
+	 * @since 9.0.14 Updated secret storage.
+	 *
 	 * @param WP_User $user   The user to set the secret for.
 	 * @param string  $secret The raw unencrypted secret.
 	 *
 	 * @return Result
 	 */
 	protected function set_secret( WP_User $user, string $secret ): Result {
+		$current = get_user_meta( $user->ID, self::SECRET_META_KEY, true );
+
+		if ( is_string( $current ) && ITSEC_Lib_Encryption::is_encrypted( $current ) ) {
+			try {
+				$current = ITSEC_Lib_Encryption::decrypt_for_user( $current, $user->ID );
+			} catch ( RuntimeException $e ) {
+				$current = '';
+			}
+		}
+
+		$changed = $current !== $secret;
+
 		if ( ITSEC_Lib_Encryption::is_available() ) {
 			try {
 				$secret = ITSEC_Lib_Encryption::encrypt_for_user( $secret, $user->ID );
@@ -848,6 +898,10 @@ class Two_Factor_Totp extends Two_Factor_Provider implements ITSEC_Two_Factor_Pr
 		$saved = update_user_meta( $user->ID, self::SECRET_META_KEY, $secret );
 
 		if ( $saved ) {
+			if ( $changed ) {
+				delete_user_meta( $user->ID, self::LAST_TICK_META_KEY );
+			}
+
 			return Result::success();
 		}
 

@@ -1,5 +1,7 @@
 <?php
 
+use iThemesSecurity\Lib\Lockout\Host_Context;
+
 class ITSEC_Two_Factor_Interstitial extends ITSEC_Login_Interstitial {
 
 	const SAME_BROWSER_COOKIE_NAME = 'itsec-2fa-same-session';
@@ -100,9 +102,18 @@ class ITSEC_Two_Factor_Interstitial extends ITSEC_Login_Interstitial {
 		<?php
 	}
 
+	/**
+	 * @inheritDoc
+	 *
+	 * @since 5.9.0
+	 * @since 9.0.14 Updated rendering after a failed attempt.
+	 */
 	public function pre_render( ITSEC_Login_Interstitial_Session $session ) {
 		if ( $provider = $this->get_provider( $session ) ) {
-			$provider->pre_render_authentication_page( $session->get_user() );
+			if ( ! $this->failed_provider || get_class( $this->failed_provider ) !== get_class( $provider ) ) {
+				$provider->pre_render_authentication_page( $session->get_user() );
+			}
+
 			do_action( 'itsec_two_factor_interstitial_pre_render', $session, $provider );
 		}
 	}
@@ -136,10 +147,20 @@ class ITSEC_Two_Factor_Interstitial extends ITSEC_Login_Interstitial {
 		return true;
 	}
 
+	/**
+	 * @inheritDoc
+	 *
+	 * @since 5.8.0
+	 * @since 9.0.14 Updated verification handling.
+	 */
 	public function submit( ITSEC_Login_Interstitial_Session $session, array $post_data ) {
+		/** @var ITSEC_Lockout $itsec_lockout */
+		global $itsec_lockout;
 
 		$user    = $session->get_user();
 		$user_id = $user->ID;
+
+		$itsec_lockout->check_lockout( $user, false, 'brute_force' );
 
 		if ( isset( $post_data['provider'] ) ) {
 			$providers = $this->two_factor->get_available_providers_for_user( $user );
@@ -180,6 +201,10 @@ class ITSEC_Two_Factor_Interstitial extends ITSEC_Login_Interstitial {
 			);
 
 			do_action( 'wp_login_failed', $user->user_login, $error );
+
+			$context = new Host_Context( 'brute_force' );
+			$context->set_login_user_id( $user_id );
+			$itsec_lockout->do_lockout( $context );
 
 			return $error;
 		}

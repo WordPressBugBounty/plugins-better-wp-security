@@ -15,6 +15,15 @@ class Two_Factor_Email extends Two_Factor_Provider implements ITSEC_Two_Factor_P
 	const TOKEN_META_KEY = '_two_factor_email_token';
 
 	/**
+	 * The maximum number of tokens kept for a user.
+	 *
+	 * @since 9.0.14
+	 *
+	 * @var int
+	 */
+	const MAX_TOKENS = 5;
+
+	/**
 	 * Ensures only one instance of this class exists in memory at any one time.
 	 *
 	 * @since 0.1-dev
@@ -56,6 +65,7 @@ class Two_Factor_Email extends Two_Factor_Provider implements ITSEC_Two_Factor_P
 	 * Generate the user token.
 	 *
 	 * @since 0.1-dev
+	 * @since 9.0.14 Keeps only the most recent tokens.
 	 *
 	 * @param int $user_id User ID.
 	 * @return string
@@ -66,6 +76,11 @@ class Two_Factor_Email extends Two_Factor_Provider implements ITSEC_Two_Factor_P
 			'hash' => wp_hash( $token ),
 			'time' => time(),
 		] );
+
+		foreach ( array_slice( get_user_meta( $user_id, self::TOKEN_META_KEY ), 0, - self::MAX_TOKENS ) as $row ) {
+			delete_user_meta( $user_id, self::TOKEN_META_KEY, $row );
+		}
+
 		return $token;
 	}
 
